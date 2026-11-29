@@ -110,6 +110,9 @@ use crate::{
 mod device;
 mod source;
 
+#[cfg(test)]
+mod tests;
+
 pub use device::{DND_ICON_ROLE, DataDeviceUserData};
 pub use source::DataSourceUserData;
 
@@ -323,7 +326,8 @@ fn handle_dnd<D, S>(
                         .is_some_and(|meta| meta.mime_types.contains(mtype)),
                     None => false,
                 };
-                source.accepted(mime_type);
+                // A type the source does not offer is no acceptance.
+                source.accepted(mime_type.filter(|_| data.accepted));
             } else if data.finished {
                 offer.post_error(
                     wl_data_offer::Error::InvalidFinish,
@@ -459,6 +463,8 @@ pub struct WlOfferData<S: Source> {
 impl<S: Source> OfferData for WlOfferData<S> {
     fn disable(&self) {
         self.state.lock().unwrap().active = false;
+        // The drag left the target: it accepts nothing any more.
+        self.source.accepted(None);
         self.source.choose_action(DndAction::None);
         for offer in &self.wl_offers {
             if let Some(data) = offer

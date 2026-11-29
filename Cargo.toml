@@ -78,6 +78,7 @@ reis = { version = "0.7.0", features = ["calloop"] }
 glam = { version = "0.33.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+wayland-client = "0.31.14"
 clap = { version = "4", features = ["derive"] }
 wayland-client = "0.31.14"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }

@@ -251,6 +251,10 @@ additionally drops the buffers cached for copying between a render and a target 
 
 ### Bugfixes
 
+`WlDataSource` now sends `wl_data_source.target` when the drag target accepts a type, accepts none, or the
+drag leaves it, so a client's drag source learns whether the target accepts. A type that the source does not
+offer counts as no acceptance. `action` goes only to sources of version 3 or later.
+
 `SimpleCrtcMapper` (in `smithay-drm-extras`) now releases the CRTC reservation of any connector that
 is no longer connected, including connectors that have disappeared from the resource list entirely
 rather than being reported as disconnected. Previously such connectors (for example DP-MST sink

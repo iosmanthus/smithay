@@ -124,8 +124,14 @@ impl Source for WlDataSource {
             .map(|data| data.inner.lock().unwrap().clone())
     }
 
+    fn accepted(&self, mime_type: Option<String>) {
+        self.target(mime_type);
+    }
+
     fn choose_action(&self, action: DndAction) {
-        self.action(action.into());
+        if self.version() >= wl_data_source::EVT_ACTION_SINCE {
+            self.action(action.into());
+        }
     }
 
     fn send(&self, mime_type: &str, fd: OwnedFd) {
