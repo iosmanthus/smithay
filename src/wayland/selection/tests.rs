@@ -17,7 +17,7 @@ use wayland_client::protocol::{
     wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_registry, wl_seat,
     wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, event_created_child};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
     ext_data_control_source_v1,
@@ -26,19 +26,20 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1, zwp_primary_selection_offer_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use wayland_server::protocol::wl_data_device_manager::DndAction as WlDndAction;
 use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{Client, Display, DisplayHandle};
 
 use super::data_device::{
-    DataDeviceHandler, DataDeviceState, DndRead, WaylandDndGrabHandler, set_data_device_focus,
-    set_data_device_selection,
+    DataDeviceHandler, DataDeviceState, DndActionChoice, DndRead, WaylandDndGrabHandler,
+    set_data_device_focus, set_data_device_selection,
 };
 use super::ext_data_control::{DataControlHandler, DataControlState};
 use super::primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus};
 use super::{SelectionDeviceKind, SelectionHandler, SelectionRead, SelectionReadSource, SelectionTarget};
 use crate::backend::input::{ButtonState, InputTime};
 use crate::input::dnd::{DnDGrab, DndAction, DndGrabHandler, Source, SourceMetadata};
-use crate::input::pointer::{ButtonEvent, Focus, GrabStartData, MotionEvent};
+use crate::input::pointer::{ButtonEvent, Focus, GrabStartData, MotionEvent, PointerHandle};
 use crate::input::{Seat, SeatHandler, SeatState};
 use crate::utils::{IsAlive, SERIAL_COUNTER};
 use crate::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
@@ -90,6 +91,8 @@ struct State {
     seen: Vec<Seen>,
     seen_dnd: Vec<SeenDnd>,
     serve: Serve,
+    /// `(target client, source client, available, preferred)` of each action choice.
+    action_choices: Vec<(Option<ClientId>, Option<ClientId>, WlDndAction, WlDndAction)>,
 }
 
 impl SeatHandler for State {
@@ -180,6 +183,21 @@ impl DataDeviceHandler for State {
         });
         read.forward(fd);
     }
+
+    /// Like a compositor that allows only copies between these clients.
+    fn choose_dnd_action(&mut self, choice: DndActionChoice) -> WlDndAction {
+        self.action_choices.push((
+            choice.target_client.map(|c| c.id()),
+            choice.source_client.map(|c| c.id()),
+            choice.available,
+            choice.preferred,
+        ));
+        if choice.available.contains(WlDndAction::Copy) {
+            WlDndAction::Copy
+        } else {
+            WlDndAction::None
+        }
+    }
 }
 
 impl PrimarySelectionHandler for State {
@@ -221,7 +239,7 @@ impl Source for DragSource {
     fn metadata(&self) -> Option<SourceMetadata> {
         Some(SourceMetadata {
             mime_types: vec![TEXT.into()],
-            dnd_actions: smallvec![DndAction::Copy],
+            dnd_actions: smallvec![DndAction::Copy, DndAction::Move],
         })
     }
 
@@ -262,6 +280,8 @@ struct App {
     drag: Option<(wl_data_offer::WlDataOffer, u32)>,
     /// `send` events of this client's sources.
     sends: Vec<(String, OwnedFd)>,
+    /// `wl_data_offer.action` events.
+    offer_actions: Vec<wl_data_device_manager::DndAction>,
     synced: u32,
 }
 
@@ -305,6 +325,7 @@ impl Fixture {
             seen: Vec::new(),
             seen_dnd: Vec::new(),
             serve: Serve::Forward,
+            action_choices: Vec::new(),
         };
         Self {
             display,
@@ -341,6 +362,48 @@ impl Fixture {
         self.roundtrip(index);
         self.roundtrip(index);
         index
+    }
+
+    /// The compositor drags data that client `owner` provides onto a surface of client `reader`,
+    /// whose data device is focused. Returns the pointer and the reader's offer with its serial.
+    fn drag_onto(
+        &mut self,
+        owner: usize,
+        reader: usize,
+    ) -> (PointerHandle<State>, wl_data_offer::WlDataOffer, u32) {
+        self.focus_data_device(reader);
+        let client = &self.clients[reader];
+        client
+            .app
+            .compositor
+            .as_ref()
+            .unwrap()
+            .create_surface(&client.qh(), ());
+        self.roundtrip(reader);
+        let surface = self.state.surfaces.last().unwrap().clone();
+
+        let pointer = self.seat.add_pointer();
+        let start = GrabStartData {
+            focus: None,
+            button: BTN_LEFT,
+            location: (0.0, 0.0).into(),
+        };
+        let source = DragSource {
+            owner: self.clients[owner].client.clone(),
+        };
+        let grab: DnDGrab<State, DragSource, WlSurface> =
+            DnDGrab::new_pointer(&self.dh(), start, source, self.seat.clone());
+        pointer.set_grab(&mut self.state, grab, SERIAL_COUNTER.next_serial(), Focus::Keep);
+        let motion = MotionEvent {
+            location: (10.0, 10.0).into(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: InputTime::from_millis(0),
+        };
+        pointer.motion(&mut self.state, Some((surface, (0.0, 0.0).into())), &motion);
+        pointer.frame(&mut self.state);
+        self.roundtrip(reader);
+        let (offer, serial) = self.clients[reader].app.drag.clone().expect("no drag offer");
+        (pointer, offer, serial)
     }
 
     /// Exchange messages until the server has handled everything client `index` sent.
@@ -690,39 +753,7 @@ fn drag_reads_reach_the_handler_before_and_after_the_drop() {
     let mut f = Fixture::new();
     let owner = f.add_client();
     let reader = f.add_client();
-    f.focus_data_device(reader);
-    let client = &f.clients[reader];
-    client
-        .app
-        .compositor
-        .as_ref()
-        .unwrap()
-        .create_surface(&client.qh(), ());
-    f.roundtrip(reader);
-    let surface = f.state.surfaces.last().unwrap().clone();
-
-    // The compositor drags data that `owner` provides onto the reader's surface.
-    let pointer = f.seat.add_pointer();
-    let start = GrabStartData {
-        focus: None,
-        button: BTN_LEFT,
-        location: (0.0, 0.0).into(),
-    };
-    let source = DragSource {
-        owner: f.clients[owner].client.clone(),
-    };
-    let grab: DnDGrab<State, DragSource, WlSurface> =
-        DnDGrab::new_pointer(&f.dh(), start, source, f.seat.clone());
-    pointer.set_grab(&mut f.state, grab, SERIAL_COUNTER.next_serial(), Focus::Keep);
-    let motion = MotionEvent {
-        location: (10.0, 10.0).into(),
-        serial: SERIAL_COUNTER.next_serial(),
-        time: InputTime::from_millis(0),
-    };
-    pointer.motion(&mut f.state, Some((surface, (0.0, 0.0).into())), &motion);
-    pointer.frame(&mut f.state);
-    f.roundtrip(reader);
-    let (offer, serial) = f.clients[reader].app.drag.clone().expect("no drag offer");
+    let (pointer, offer, serial) = f.drag_onto(owner, reader);
     offer.accept(serial, Some(TEXT.into()));
     offer.set_actions(
         wl_data_device_manager::DndAction::Copy,
@@ -753,6 +784,24 @@ fn drag_reads_reach_the_handler_before_and_after_the_drop() {
 }
 
 // Client side.
+
+impl Dispatch<wl_data_offer::WlDataOffer, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_data_offer::WlDataOffer,
+        event: wl_data_offer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Action {
+            dnd_action: WEnum::Value(action),
+        } = event
+        {
+            app.offer_actions.push(action);
+        }
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, ()> for App {
     fn event(
@@ -891,9 +940,38 @@ ignore_events!(
     wl_compositor::WlCompositor,
     wl_surface::WlSurface,
     wl_data_device_manager::WlDataDeviceManager,
-    wl_data_offer::WlDataOffer,
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
     ext_data_control_manager_v1::ExtDataControlManagerV1,
     ext_data_control_offer_v1::ExtDataControlOfferV1,
 );
+
+#[test]
+fn the_action_choice_knows_the_target_and_the_source() {
+    let mut f = Fixture::new();
+    let owner = f.add_client();
+    let reader = f.add_client();
+    let (_pointer, offer, serial) = f.drag_onto(owner, reader);
+
+    offer.accept(serial, Some(TEXT.into()));
+    // The target prefers Move; this compositor allows only copies.
+    offer.set_actions(
+        wl_data_device_manager::DndAction::Copy | wl_data_device_manager::DndAction::Move,
+        wl_data_device_manager::DndAction::Move,
+    );
+    f.roundtrip(reader);
+
+    assert_eq!(
+        f.state.action_choices,
+        [(
+            Some(f.clients[reader].id.clone()),
+            Some(f.clients[owner].id.clone()),
+            WlDndAction::Copy | WlDndAction::Move,
+            WlDndAction::Move,
+        )]
+    );
+    assert_eq!(
+        f.clients[reader].app.offer_actions,
+        [wl_data_device_manager::DndAction::Copy]
+    );
+}

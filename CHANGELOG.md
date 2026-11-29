@@ -168,6 +168,11 @@ while using input handle methods that don't affect the grab.) As a result there 
 
 ### Additions
 
+- `DataDeviceHandler::choose_dnd_action` chooses the action of a drag-and-drop
+  operation with a `DndActionChoice`: the drop target's client, the client that
+  owns the drag source (`Source::owner_client`), and the available and preferred
+  actions. A compositor can, for example, allow only copies between some
+  clients. The default calls `DataDeviceHandler::action_choice` as before.
 - `SelectionHandler::receive_selection` and `DataDeviceHandler::receive_dnd` are
   called for every read by a Wayland client of a selection (clipboard, primary
   selection and data control) and of a drag-and-drop offer (`wl_data_offer`),
