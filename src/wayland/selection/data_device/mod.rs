@@ -132,6 +132,15 @@ pub trait DataDeviceHandler: Sized + SelectionHandler + WaylandDndGrabHandler {
         default_action_chooser(available, preferred)
     }
 
+    /// Action chooser for DnD negotiation that knows who negotiates: the drop target's client and
+    /// the client of the drag source, for example to allow fewer actions between some clients.
+    ///
+    /// The default calls [`DataDeviceHandler::action_choice`]. Return one action of
+    /// `choice.available`, or [`WlDndAction::None`].
+    fn choose_dnd_action(&mut self, choice: DndActionChoice) -> WlDndAction {
+        self.action_choice(choice.available, choice.preferred)
+    }
+
     /// A Wayland client asked to read the data of a drag-and-drop offer (`wl_data_offer.receive`),
     /// for a mime type that the offer announced, while the offer is active. (Transfers of the
     /// X11 window manager's XDND are not reads of a `wl_data_offer`.)
@@ -145,6 +154,22 @@ pub trait DataDeviceHandler: Sized + SelectionHandler + WaylandDndGrabHandler {
         let _ = seat;
         read.forward(fd);
     }
+}
+
+/// A drop target's request to negotiate the action of a drag-and-drop operation, given to
+/// [`DataDeviceHandler::choose_dnd_action`].
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct DndActionChoice {
+    /// The client of the drop target, which asks.
+    pub target_client: Option<Client>,
+    /// The client that owns the drag source, when the source is a client's (see
+    /// [`Source::owner_client`]).
+    pub source_client: Option<Client>,
+    /// The actions that both the source and the target support.
+    pub available: WlDndAction,
+    /// The target's preferred action.
+    pub preferred: WlDndAction,
 }
 
 /// A client's request to read the data of a drag-and-drop offer, given to
@@ -417,7 +442,12 @@ fn handle_dnd<D, S>(
                     .map(|meta| DndAction::convert_slice(&meta.dnd_actions))
                     .unwrap_or_else(WlDndAction::empty);
                 let possible_actions = source_actions & dnd_actions;
-                let chosen_action = handler.action_choice(possible_actions, preferred_action);
+                let chosen_action = handler.choose_dnd_action(DndActionChoice {
+                    target_client: offer.client(),
+                    source_client: source.owner_client(),
+                    available: possible_actions,
+                    preferred: preferred_action,
+                });
                 // check that the user provided callback respects that one precise action should be chosen
                 debug_assert!(
                     [
