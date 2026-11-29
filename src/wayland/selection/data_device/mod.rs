@@ -443,7 +443,8 @@ impl<D: SeatHandler + DataDeviceHandler + 'static> DndFocus<D> for WlSurface {
         let offer_state = Arc::new(Mutex::new(WlOfferState {
             active: true,
             dropped: false,
-            accepted: true,
+            // Until the target accepts a type, a drop on it fails.
+            accepted: false,
             finished: false,
             chosen_action: WlDndAction::empty(),
         }));
