@@ -310,6 +310,10 @@ additionally drops the buffers cached for copying between a render and a target 
 
 ### Bugfixes
 
+`WlDataSource` now sends `wl_data_source.target` when the drag target accepts a type, accepts none, or the
+drag leaves it, so a client's drag source learns whether the target accepts. A type that the source does not
+offer counts as no acceptance. `action` goes only to sources of version 3 or later.
+
 `LibinputInputBackend` now processes events libinput has queued without making its file descriptor
 readable: the `DeviceAdded` events for devices already present after `Libinput::udev_assign_seat` and
 `Libinput::resume`, and `DeviceRemoved` after `Libinput::suspend`. Previously these waited for the next
