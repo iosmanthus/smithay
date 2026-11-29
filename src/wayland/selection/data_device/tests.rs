@@ -121,6 +121,8 @@ struct App {
     targets: Vec<Option<String>>,
     /// `wl_data_source.action` events of this client's sources.
     actions: usize,
+    /// Whether this client's drag source was cancelled.
+    cancelled: bool,
     synced: u32,
 }
 
@@ -288,6 +290,21 @@ impl Fixture {
         source
     }
 
+    /// The compositor releases the button: the drag ends.
+    fn release(&mut self) {
+        self.pointer.button(
+            &mut self.state,
+            &ButtonEvent {
+                button: BTN_LEFT,
+                state: ButtonState::Released,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::from_millis(0),
+            },
+        );
+        self.pointer.frame(&mut self.state);
+        self.roundtrip_all();
+    }
+
     /// The offer that client `index` got with the last `wl_data_device.enter`.
     fn drag_offer(&self, index: usize) -> (wl_data_offer::WlDataOffer, u32) {
         self.clients[index].app.drag.clone().expect("no drag offer")
@@ -346,6 +363,46 @@ fn a_version_2_source_gets_no_action_events() {
     // `action` is since version 3; sending it would be a protocol error.
     assert_eq!(f.clients[0].app.actions, 0);
     assert!(f.clients[0].connection.protocol_error().is_none());
+}
+
+#[test]
+fn a_drop_on_a_target_that_accepted_nothing_is_cancelled() {
+    let mut f = Fixture::new();
+    f.add_client(3);
+    f.add_client(3);
+    let _source = f.start_drag();
+
+    f.move_pointer(Some(1));
+    let (offer, _) = f.drag_offer(1);
+    // Actions, but no accepted type.
+    offer.set_actions(
+        wl_data_device_manager::DndAction::Copy,
+        wl_data_device_manager::DndAction::Copy,
+    );
+    f.roundtrip_all();
+    f.release();
+
+    assert!(f.clients[0].app.cancelled);
+}
+
+#[test]
+fn a_drop_on_a_target_that_accepted_a_type_is_performed() {
+    let mut f = Fixture::new();
+    f.add_client(3);
+    f.add_client(3);
+    let _source = f.start_drag();
+
+    f.move_pointer(Some(1));
+    let (offer, serial) = f.drag_offer(1);
+    offer.accept(serial, Some(TEXT.into()));
+    offer.set_actions(
+        wl_data_device_manager::DndAction::Copy,
+        wl_data_device_manager::DndAction::Copy,
+    );
+    f.roundtrip_all();
+    f.release();
+
+    assert!(!f.clients[0].app.cancelled);
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for App {
@@ -449,6 +506,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for App {
         match event {
             wl_data_source::Event::Target { mime_type } => app.targets.push(mime_type),
             wl_data_source::Event::Action { .. } => app.actions += 1,
+            wl_data_source::Event::Cancelled => app.cancelled = true,
             _ => {}
         }
     }
